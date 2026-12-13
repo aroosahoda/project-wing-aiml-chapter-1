@@ -242,3 +242,37 @@ class TestReActRuntime:
         rt = RuntimeRegistry.get("react")
         assert isinstance(rt, ReActRuntime)
         RuntimeRegistry.reset()
+
+    @pytest.mark.asyncio
+    async def test_mock_llm_fallback_and_streaming(self) -> None:
+        from personas_runtime.mock_llm import MockLLMProvider
+
+        runtime = ReActRuntime(llm_provider=MockLLMProvider(canned_response="Hello from MockLLM"))
+        decision = RouteDecision(
+            persona="coder",
+            tool_scope=["echo"],
+            autonomy="semi",
+            confidence=0.9,
+            reasoning="Streaming & mock fallback test",
+        )
+        chunks: List[str] = []
+        async for chunk in runtime.stream(
+            envelope=_make_envelope("Explain ReAct"),
+            decision=decision,
+            persona=_make_persona(),
+            context=_make_context(),
+        ):
+            chunks.append(chunk)
+
+        assert len(chunks) == 3
+        assert "".join(chunks) == "Hello from MockLLM"
+
+    def test_persona_configs_have_comprehensive_system_prompts(self) -> None:
+        from personas_registry.registry import PersonaRegistry
+
+        registry = PersonaRegistry("config/personas")
+        for persona_id in ("coder", "ops", "researcher", "writer"):
+            persona = registry.get(persona_id)
+            assert persona is not None, f"Missing persona '{persona_id}'"
+            assert len(persona.system_prompt.strip()) > 80
+            assert "Thought -> Action -> Observation" in persona.system_prompt

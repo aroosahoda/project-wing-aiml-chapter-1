@@ -180,7 +180,24 @@ class ReActRuntime:
                 )
 
             if not step.action:
-                break
+                # Fallback to text completion when structured() returns no action or final_answer
+                try:
+                    comp_resp = await self._llm.complete(
+                        prompt=prompt,
+                        system=system_prompt,
+                        temperature=self._temperature,
+                    )
+                    total_usage = _accumulate_usage(total_usage, comp_resp.usage)
+                    return RuntimeResult(
+                        reply_text=comp_resp.text or "",
+                        tool_results=tool_results,
+                        pending_approval=None,
+                        error=None,
+                        usage=total_usage,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("ReActRuntime: completion fallback failed: %s", exc)
+                    break
 
             if tool_executor is None:
                 scratchpad.append(
