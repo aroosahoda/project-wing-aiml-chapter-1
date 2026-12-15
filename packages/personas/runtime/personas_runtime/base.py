@@ -146,7 +146,9 @@ class RuntimeRegistry:
     @classmethod
     def register_defaults(cls) -> None:
         from personas_runtime.echo_runtime import EchoRuntime, ScriptedRuntime
+        from personas_runtime.react_runtime import ReActRuntime
 
         cls.register("echo", lambda **kwargs: EchoRuntime())
         cls.register("scripted", lambda **kwargs: ScriptedRuntime())
+        cls.register("react", lambda **kwargs: ReActRuntime(**kwargs))
         cls.register("default", lambda **kwargs: EchoRuntime())

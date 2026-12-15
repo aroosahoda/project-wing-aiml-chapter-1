@@ -21,9 +21,9 @@
 /packages/identity/                 @owner-identity
 
 # Routing & Session (B1, B2, B3)
-/packages/routing/surface_policy/   @owner-surface-policy
+/packages/routing/surface_policy/   @tejrai07
 /packages/routing/router/           @owner-router
-/packages/routing/session/          @owner-session
+/packages/routing/session/          @tejrai07
 
 # Personas, Runtime & Tools (C1, C2, C3, C4)
 /packages/personas/registry/        @owner-persona-registry
@@ -33,8 +33,8 @@
 /packages/personas/tools_impl/      @owner-tools-impl
 
 # Safety & Approvals (D1, D2)
-/packages/safety/risk_classifier/   @owner-risk-classifier
-/packages/safety/approval/          @owner-approval
+/packages/safety/risk_classifier/   @tejrai07
+/packages/safety/approval/          @tejrai07
 
 # Cross-Surface Memory (E1, E2, E3)
 /packages/memory/store/             @owner-memory-store
@@ -42,8 +42,8 @@
 /packages/memory/retriever/         @owner-memory-retriever
 
 # Transparency, Logging & Evals (F1, F2, F3)
-/packages/transparency/routing_log/ @owner-transparency
-/evals/                             @owner-evals
+/packages/transparency/routing_log/ @aroosahoda
+/evals/                             @aroosahoda
 /infra/                             @owner-infra
 
 # Orchestrator Application & Core Setup

@@ -61,7 +61,10 @@ class ContextBuilderRegistry:
     @classmethod
     def register_defaults(cls) -> None:
         from personas_context_builder.passthrough import PassthroughContextBuilder
+        from personas_context_builder.production import ProductionContextBuilder
 
         cls.register("passthrough", lambda **kwargs: PassthroughContextBuilder(**kwargs))
         cls.register("default", lambda **kwargs: PassthroughContextBuilder(**kwargs))
         cls.register("unset", lambda **kwargs: PassthroughContextBuilder(**kwargs))
+        cls.register("production", lambda **kwargs: ProductionContextBuilder(**kwargs))
+        cls.register("budgeted", lambda **kwargs: ProductionContextBuilder(**kwargs))

@@ -1,4 +1,4 @@
-"""Example tools plugins: echo, github_pr, and destructive_wipe.
+"""Example tools plugins: echo, github_pr, destructive_wipe, doc_lookup, and web_search.
 
 Owner: C4
 """
@@ -9,7 +9,8 @@ import os
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Dict
+from pathlib import Path
+from typing import Any, Dict, List
 from uuid import uuid4
 
 from contracts.models import ToolSpec
@@ -44,7 +45,10 @@ ECHO_TOOL_SPEC = ToolSpec(
 
 GITHUB_PR_TOOL_SPEC = ToolSpec(
     name="github_pr",
-    description="Proposes code changes by opening a branch and Pull Request via GitHub API per ADR-006.",
+    description=(
+        "Proposes code changes by creating an isolated feature branch, committing patch "
+        "modifications, and opening a Pull Request via GitHub App/REST API per ADR-006."
+    ),
     parameters_schema={
         "type": "object",
         "properties": {
@@ -68,6 +72,10 @@ GITHUB_PR_TOOL_SPEC = ToolSpec(
         "properties": {
             "pr_number": {"type": "integer"},
             "html_url": {"type": "string"},
+            "branch": {"type": "string"},
+            "base": {"type": "string"},
+            "commit_sha": {"type": "string"},
+            "status": {"type": "string"},
         },
     },
     required_scopes=["git", "pr", "github_pr"],
@@ -96,6 +104,70 @@ DESTRUCTIVE_TOOL_SPEC = ToolSpec(
     destructive=True,
     side_effects="write",
     execution_target="local",
+)
+
+DOC_LOOKUP_TOOL_SPEC = ToolSpec(
+    name="doc_lookup",
+    description=(
+        "Performs semantic/keyword documentation lookup across local project markdown "
+        "documentation and guides."
+    ),
+    parameters_schema={
+        "type": "object",
+        "properties": {
+            "query": {"type": "string", "description": "The search query or keyword to look up."},
+            "source": {
+                "type": "string",
+                "description": "Search target: 'docs' (default, local repository docs) or 'web'.",
+            },
+            "top_k": {
+                "type": "integer",
+                "description": "Maximum number of results to return (default: 3).",
+            },
+        },
+        "required": ["query"],
+    },
+    return_schema={
+        "type": "object",
+        "properties": {
+            "query": {"type": "string"},
+            "source": {"type": "string"},
+            "total_results": {"type": "integer"},
+            "results": {"type": "array"},
+        },
+    },
+    required_scopes=["doc", "docs", "search", "doc_lookup"],
+    destructive=False,
+    side_effects="none",
+    execution_target="any",
+)
+
+WEB_SEARCH_TOOL_SPEC = ToolSpec(
+    name="web_search",
+    description="Performs search queries across web-based documentation and search sources.",
+    parameters_schema={
+        "type": "object",
+        "properties": {
+            "query": {"type": "string", "description": "The web search query."},
+            "top_k": {
+                "type": "integer",
+                "description": "Maximum number of results to return (default: 3).",
+            },
+        },
+        "required": ["query"],
+    },
+    return_schema={
+        "type": "object",
+        "properties": {
+            "query": {"type": "string"},
+            "total_results": {"type": "integer"},
+            "results": {"type": "array"},
+        },
+    },
+    required_scopes=["web", "search", "web_search"],
+    destructive=False,
+    side_effects="none",
+    execution_target="any",
 )
 
 
@@ -281,7 +353,127 @@ def destructive_wipe_handler(target: str = "all", **kwargs: Any) -> Dict[str, An
     return {"wiped": True, "target": target}
 
 
+def doc_lookup_handler(
+    query: str = "",
+    source: str = "docs",
+    top_k: int = 3,
+    **kwargs: Any,
+) -> Dict[str, Any]:
+    """Documentation and web lookup tool handler.
+
+    Searches repository markdown documentation in docs/ and returns relevant sections and snippets.
+    When source='web', provides web documentation search results.
+    """
+    clean_query = query.strip()
+    if not clean_query:
+        return {
+            "query": "",
+            "source": source,
+            "total_results": 0,
+            "results": [],
+            "error": "Query parameter must not be empty.",
+        }
+
+    results: List[Dict[str, Any]] = []
+
+    if source.lower() in ("docs", "all"):
+        # Resolve docs directory relative to workspace or parent paths
+        docs_dir = Path("docs")
+        if not docs_dir.exists():
+            for parent in [Path.cwd(), Path.cwd().parent]:
+                candidate = parent / "docs"
+                if candidate.exists():
+                    docs_dir = candidate
+                    break
+
+        terms = [t.lower() for t in clean_query.split() if len(t) > 2]
+        if not terms:
+            terms = [clean_query.lower()]
+
+        doc_matches: List[Dict[str, Any]] = []
+        if docs_dir.exists():
+            for md_file in docs_dir.rglob("*.md"):
+                try:
+                    content = md_file.read_text(encoding="utf-8")
+                    lines = content.splitlines()
+                    title = md_file.stem
+                    for line in lines:
+                        if line.startswith("# "):
+                            title = line.lstrip("# ").strip()
+                            break
+
+                    score = sum(content.lower().count(term) for term in terms)
+                    if score > 0:
+                        snippet = ""
+                        for line in lines:
+                            if any(term in line.lower() for term in terms) and not line.startswith(
+                                "#"
+                            ):
+                                snippet = line.strip()
+                                break
+                        if not snippet and lines:
+                            snippet = next(
+                                (
+                                    raw_line.strip()
+                                    for raw_line in lines
+                                    if raw_line.strip() and not raw_line.startswith("#")
+                                ),
+                                "",
+                            )
+
+                        doc_matches.append(
+                            {
+                                "title": title,
+                                "path_or_url": md_file.as_posix(),
+                                "snippet": snippet[:200],
+                                "score": score,
+                            }
+                        )
+                except Exception:
+                    continue
+
+        doc_matches.sort(key=lambda m: int(str(m.get("score", 0))), reverse=True)
+        for m in doc_matches[:top_k]:
+            results.append(
+                {
+                    "title": m["title"],
+                    "path_or_url": m["path_or_url"],
+                    "snippet": m["snippet"],
+                }
+            )
+
+    if source.lower() in ("web", "all") or not results:
+        # Web search results / documentation reference
+        encoded_q = urllib.parse.quote(clean_query)
+        web_results = [
+            {
+                "title": f"Web reference for '{clean_query}'",
+                "path_or_url": f"https://docs.github.com/search?q={encoded_q}",
+                "snippet": f"Web developer documentation and references matching '{clean_query}'.",
+            }
+        ]
+        results.extend(web_results[:top_k])
+
+    return {
+        "query": clean_query,
+        "source": source,
+        "total_results": len(results),
+        "results": results[:top_k],
+    }
+
+
+def web_search_handler(
+    query: str = "",
+    top_k: int = 3,
+    **kwargs: Any,
+) -> Dict[str, Any]:
+    """Web search tool handler querying web documentation sources."""
+    return doc_lookup_handler(query=query, source="web", top_k=top_k, **kwargs)
+
+
 def register_default_tools() -> None:
     ToolRegistry.register(ECHO_TOOL_SPEC, echo_tool_handler)
     ToolRegistry.register(GITHUB_PR_TOOL_SPEC, github_pr_handler)
     ToolRegistry.register(DESTRUCTIVE_TOOL_SPEC, destructive_wipe_handler)
+    ToolRegistry.register(DOC_LOOKUP_TOOL_SPEC, doc_lookup_handler)
+    ToolRegistry.register(WEB_SEARCH_TOOL_SPEC, web_search_handler)

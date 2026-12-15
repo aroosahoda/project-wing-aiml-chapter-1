@@ -10,7 +10,11 @@ from typing import Any, AsyncIterator, Dict, Optional
 
 import yaml
 from contracts.models import RequestEnvelope, Response, ResponseStatus, RouteDecision, RuntimeResult
-from gateway.normalizer import DefaultEventNormalizer, EventNormalizer
+from gateway.normalizer import (
+    DefaultEventNormalizer,
+    EventNormalizer,
+    MessageIdempotencyStore,
+)
 from identity.resolver import IdentityResolver, IdentityResolverRegistry
 from memory_retriever.retriever import MemoryRetriever, MemoryRetrieverRegistry
 from memory_store.base import MemoryRepository, MemoryStoreRegistry
@@ -134,6 +138,7 @@ class OrchestratorPipeline:
         tool_executor: Optional[ToolExecutor] = None,
         context_builder: Optional[ContextBuilder] = None,
         memory_retrieval_limit: int = 3,
+        idempotency_store: Optional[MessageIdempotencyStore] = None,
     ) -> None:
         self.normalizer = normalizer
         self.identity_resolver = identity_resolver
@@ -157,6 +162,28 @@ class OrchestratorPipeline:
             ContextBuilderRegistry, "default", "context_builder", "default"
         )
         self.memory_retrieval_limit = memory_retrieval_limit
+        self.idempotency_store = idempotency_store or MessageIdempotencyStore()
+
+    @staticmethod
+    def _extract_org_hint(raw_input: Any, metadata: Optional[Dict[str, Any]]) -> Optional[str]:
+        meta = metadata or {}
+        candidates = [
+            meta.get("org_id"),
+            meta.get("tenant_id"),
+            meta.get("workspace_id"),
+            meta.get("team_id"),
+            raw_input.get("org_id") if isinstance(raw_input, dict) else None,
+            raw_input.get("tenant_id") if isinstance(raw_input, dict) else None,
+            raw_input.get("workspace_id") if isinstance(raw_input, dict) else None,
+            raw_input.get("team_id") if isinstance(raw_input, dict) else None,
+        ]
+        slack_raw = meta.get("slack_raw") or meta.get("raw_event")
+        if isinstance(slack_raw, dict):
+            candidates.append(slack_raw.get("team_id"))
+        for cand in candidates:
+            if cand is not None and str(cand).strip():
+                return str(cand).strip()
+        return None
 
     async def process(
         self,
@@ -167,10 +194,42 @@ class OrchestratorPipeline:
         metadata: Optional[Dict[str, Any]] = None,
     ) -> Response:
         """Process an inbound message end-to-end asynchronously and produce a Response."""
-        # 1. Identity Resolution (A4)
-        canonical_user_id = self.identity_resolver.resolve_user(
-            surface=surface_type, external_id=external_user_id
+        norm_metadata: Dict[str, Any] = dict(metadata or {})
+
+        # 0. Message ID Idempotency Check (ADR-008)
+        extract_msg_id_fn = getattr(self.normalizer, "extract_message_id", None)
+        upstream_msg_id: Optional[str] = (
+            extract_msg_id_fn(raw_input, norm_metadata) if callable(extract_msg_id_fn) else None
         )
+        if upstream_msg_id is not None:
+            cached_resp = self.idempotency_store.get_cached(upstream_msg_id)
+            if isinstance(cached_resp, Response):
+                return cached_resp.model_copy(
+                    update={
+                        "metadata": {
+                            **cached_resp.metadata,
+                            "idempotent_replay": True,
+                        }
+                    }
+                )
+
+        # 1. Identity Resolution (A4) with multi-tenant workspace key support
+        org_hint = self._extract_org_hint(raw_input, norm_metadata)
+        resolve_identity_fn = getattr(self.identity_resolver, "resolve_identity", None)
+        if callable(resolve_identity_fn):
+            resolved = resolve_identity_fn(
+                surface=surface_type, external_id=external_user_id, org_id=org_hint
+            )
+            canonical_user_id = str(getattr(resolved, "user_id"))
+            resolved_org_id: Optional[str] = getattr(resolved, "org_id", None) or org_hint
+        else:
+            canonical_user_id = self.identity_resolver.resolve_user(
+                surface=surface_type, external_id=external_user_id
+            )
+            resolved_org_id = org_hint
+
+        if resolved_org_id is not None and "org_id" not in norm_metadata:
+            norm_metadata["org_id"] = resolved_org_id
 
         # 2. Event Normalization via Gateway (A3)
         envelope: RequestEnvelope = self.normalizer.normalize(
@@ -178,8 +237,19 @@ class OrchestratorPipeline:
             surface_type=surface_type,
             user_id=canonical_user_id,
             session_id=session_id,
-            metadata=metadata,
+            metadata=norm_metadata,
         )
+
+        # 2b. Handle /link identity account-linking command (Issue #22)
+        stripped_text = envelope.raw_text.strip()
+        if stripped_text == "/link" or stripped_text.startswith("/link "):
+            return self._handle_link_command(
+                text=stripped_text,
+                surface_type=surface_type,
+                external_user_id=external_user_id,
+                canonical_user_id=canonical_user_id,
+                session_id=envelope.session_id,
+            )
 
         # 3. Surface Policy Evaluation (B1)
         policy_eval = self.surface_policy.evaluate(
@@ -277,7 +347,17 @@ class OrchestratorPipeline:
             reply_text=reply_text,
         )
 
-        return Response(
+        resp_metadata: Dict[str, Any] = {
+            "message_id": envelope.message_id,
+            "surface_type": surface_type,
+            "confidence": decision.confidence,
+            "autonomy": decision.autonomy,
+        }
+        final_org_id = resolved_org_id or envelope.metadata.get("org_id")
+        if final_org_id is not None:
+            resp_metadata["org_id"] = final_org_id
+
+        response = Response(
             reply_text=reply_text,
             persona_used=decision.persona,
             route_decision=decision,
@@ -287,11 +367,90 @@ class OrchestratorPipeline:
             pending_approval=pending_approval,
             timestamp=datetime.now(timezone.utc),
             usage=runtime_result.usage,
+            metadata=resp_metadata,
+        )
+
+        if upstream_msg_id is not None:
+            self.idempotency_store.record(envelope.message_id, response)
+
+        return response
+
+    def _handle_link_command(
+        self,
+        text: str,
+        surface_type: str,
+        external_user_id: str,
+        canonical_user_id: str,
+        session_id: str,
+    ) -> Response:
+        """Handle ``/link <surface> <external_id>`` or ``/link <canonical_user_id>``."""
+        link_fn = getattr(self.identity_resolver, "link_account", None)
+        decision = RouteDecision(
+            persona="ops",
+            tool_scope=[],
+            autonomy="read_only",
+            confidence=1.0,
+            reasoning="Handled /link identity account-linking command.",
+        )
+        explanation = "Identity command: /link"
+
+        if not callable(link_fn):
+            return Response(
+                reply_text="Account linking is not supported by the active identity resolver.",
+                persona_used="ops",
+                route_decision=decision,
+                routing_explanation=explanation,
+                session_id=session_id,
+                status="error",
+            )
+
+        parts = text.split()
+        if len(parts) == 3:
+            target_surface, target_external_id = parts[1].lower(), parts[2]
+            target_canonical = canonical_user_id
+        elif len(parts) == 2:
+            target_surface, target_external_id = surface_type.lower(), external_user_id
+            target_canonical = parts[1]
+        else:
+            return Response(
+                reply_text="Usage: /link <surface> <external_id> or /link <canonical_user_id>",
+                persona_used="ops",
+                route_decision=decision,
+                routing_explanation=explanation,
+                session_id=session_id,
+                status="error",
+            )
+
+        try:
+            link_fn(
+                surface=target_surface,
+                external_id=target_external_id,
+                canonical_user_id=target_canonical,
+            )
+        except ValueError as exc:
+            return Response(
+                reply_text=f"Account link failed: {exc}",
+                persona_used="ops",
+                route_decision=decision,
+                routing_explanation=explanation,
+                session_id=session_id,
+                status="error",
+            )
+
+        return Response(
+            reply_text=(
+                f"Linked {target_surface}:{target_external_id} "
+                f"to canonical user '{target_canonical}'."
+            ),
+            persona_used="ops",
+            route_decision=decision,
+            routing_explanation=explanation,
+            session_id=session_id,
+            status="complete",
             metadata={
-                "message_id": envelope.message_id,
-                "surface_type": surface_type,
-                "confidence": decision.confidence,
-                "autonomy": decision.autonomy,
+                "linked_surface": target_surface,
+                "linked_external_id": target_external_id,
+                "canonical_user_id": target_canonical,
             },
         )
 

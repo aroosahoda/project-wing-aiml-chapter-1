@@ -60,3 +60,7 @@ class RouterRegistry:
 
         cls.register("mock", lambda **kwargs: MockRouter(**kwargs))
         cls.register("default", lambda **kwargs: MockRouter(**kwargs))
+
+        from routing_router.llm_router import LLMRouter
+
+        cls.register("llm", lambda **kwargs: LLMRouter(**kwargs))

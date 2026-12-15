@@ -1,0 +1,13 @@
+# Cross-surface identity links.
+# Each entry maps a (surface, external_id) pair to a canonical user ID.
+# Managed by PersistentIdentityResolver. Do not edit while the application is running.
+links:
+  - surface: cli
+    external_id: "local-user"
+    canonical_user_id: usr-dev-001
+  - surface: telegram
+    external_id: "12345678"
+    canonical_user_id: usr-dev-001
+  - surface: slack
+    external_id: "U123456"
+    canonical_user_id: usr-dev-001

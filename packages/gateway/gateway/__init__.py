@@ -1,5 +1,15 @@
 """Gateway package: event normalizer."""
 
-from gateway.normalizer import DefaultEventNormalizer, EventNormalizer
+from gateway.normalizer import (
+    DefaultEventNormalizer,
+    DuplicateMessageError,
+    EventNormalizer,
+    MessageIdempotencyStore,
+)
 
-__all__ = ["DefaultEventNormalizer", "EventNormalizer"]
+__all__ = [
+    "DefaultEventNormalizer",
+    "DuplicateMessageError",
+    "EventNormalizer",
+    "MessageIdempotencyStore",
+]

@@ -8,6 +8,7 @@ from personas_runtime.base import (
 )
 from personas_runtime.echo_runtime import EchoRuntime, ScriptedRuntime
 from personas_runtime.mock_llm import MockLLMProvider
+from personas_runtime.react_runtime import ReActRuntime
 
 __all__ = [
     "AgentRuntime",
@@ -15,6 +16,7 @@ __all__ = [
     "LLMProvider",
     "LLMProviderRegistry",
     "MockLLMProvider",
+    "ReActRuntime",
     "RuntimeRegistry",
     "ScriptedRuntime",
 ]
